@@ -1,0 +1,7 @@
+.demo-tools/
+.venv/
+__pycache__/
+*.db*
+.env*
+recordings/
+*.log

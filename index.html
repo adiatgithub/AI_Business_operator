@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay · Sales desk</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:#152e32;font:15px/1.5 system-ui}
+header{background:#103538;color:white;padding:18px 6%;display:flex;align-items:center;justify-content:space-between}
+strong{font-size:23px;letter-spacing:-1px}strong span{color:#94e7c4}main{max-width:1180px;margin:36px auto;padding:0 24px}
+h1,h2,p{margin:0 0 14px}h1{font-size:32px;letter-spacing:-1px}h2{font-size:18px}small,label,.muted{color:#526869;font-size:13px}
+.grid,.metrics,.pair{display:grid;gap:18px}.grid{grid-template-columns:340px 1fr;align-items:start}.metrics{grid-template-columns:repeat(4,1fr);margin-bottom:22px}.pair{grid-template-columns:1fr 1fr}
+article,.metric{background:white;padding:22px;border:1px solid #dce4e0;border-radius:14px;margin-bottom:16px;min-width:0}
+.metric{margin:0;padding:16px 22px}.metric:first-child{background:#d6f4e5}b.num{display:block;font-size:30px}
+label{display:block;margin-bottom:12px;font-weight:600}input,textarea,button,a{font:inherit;border-radius:8px;padding:10px}
+input:not([type=checkbox]),textarea{display:block;width:100%;border:1px solid #cedbd6;margin-top:5px;font-weight:400}
+button,a{display:inline-block;background:#096954;color:white;cursor:pointer;border:0;text-decoration:none;font-weight:600}
+button:hover,a:hover{background:#144749}.light{background:#e2f4eb;color:#10614e;float:right;font-size:13px;padding:6px 10px}.light:hover{color:white}
+form button[type=submit]{width:100%}.row{display:flex;align-items:center;gap:10px;padding:14px 0;border-top:1px solid #ebefec;overflow-wrap:anywhere}
+.row>div:first-child{flex:1;min-width:0}.pill{background:#e6f5ed;color:#145b47;font-size:13px;border-radius:24px;padding:5px 10px}
+#notice{color:#9d3825}#booking{max-width:650px;margin:65px auto}#booking button{margin:5px}summary{cursor:pointer}
+@media(max-width:800px){.grid{grid-template-columns:1fr}.metrics{grid-template-columns:1fr 1fr}.row{flex-wrap:wrap}main{padding:0 12px}.row>div:first-child{min-width:130px}}
+</style>
+<header><strong><span>◈</span> Relay</strong><span id="mode">Consultations</span></header>
+<main><p id="notice" role="alert"></p>
+<section id="desk" hidden>
+<h1>Sales pipeline</h1><div class="metrics" id="stats"></div>
+<div class="grid"><article>
+<button class="light" id="sample">Use sample</button><h2>New inquiry</h2>
+<form id="lead">
+<label>Full name<input required name="name" maxlength="80"></label>
+<label>Work email<input name="email" type="email" required></label>
+<label>Inquiry<textarea name="message" rows="3" required></textarea></label>
+<div class="pair"><label>Budget (₹)<input name="budget" type="number" min="0" required></label>
+<label>Start in (days)<input name="days" type="number" min="0" required></label></div>
+<label><input name="consent" type="checkbox"> Agreed to email follow-up</label>
+<button type="submit">Qualify lead →</button></form><div id="result" aria-live="polite"></div></article>
+<div><article><h2>Lead activity</h2><div id="rows"></div></article>
+<article><h2>Follow-up inbox</h2><div id="mail"></div></article></div></div>
+</section><section id="booking" hidden></section></main>
+<script>
+const el=id=>document.getElementById(id)
+const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const date=s=>new Date(s).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+' IST'
+async function api(path,body){
+ const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
+ const data=await r.json()
+ if(!r.ok)throw Error(data.error)
+ return data
+}
+function show(e){el('notice').textContent=e.message}
+const form=el('lead')
+el('sample').onclick=()=>{
+ const values={name:'Asha Rao',email:'asha'+Date.now().toString().slice(-5)+'@example.test',message:'Can we book a demo of your CRM for our sales team?',budget:35000,days:14}
+ for(const [k,v] of Object.entries(values))form.elements[k].value=v
+ form.elements.consent.checked=true
+}
+form.onsubmit=async e=>{
+ e.preventDefault()
+ const d=Object.fromEntries(new FormData(form))
+ d.days=+d.days;d.budget=+d.budget;d.consent=!!d.consent;d.message=d.message.replace(/\s+/g,' ')
+ try{
+ const r=await api('/api/leads',d)
+ el('notice').textContent=''
+ el('result').textContent=(r.duplicate?'Already in CRM · ':'Saved · ')+r.stage
+ form.reset();await refresh()
+ }catch(err){show(err)}
+}
+let previous
+async function refresh(){
+ const d=await api('/api/crm')
+ if(JSON.stringify(d)===previous)return
+ previous=JSON.stringify(d)
+ el('mode').textContent=d.live?'SMTP enabled':'Preview mode · No external email'
+ const count=s=>d.leads.filter(l=>l.stage===s).length
+ el('stats').innerHTML=['Total leads','Qualified · open','Review + nurture','Booked'].map((s,i)=>'<div class="metric">'+s+'<b class="num">'+[d.leads.length,count('Qualified'),count('Review')+count('Nurture'),count('Booked')][i]+'</b></div>').join('')
+ el('rows').innerHTML=d.leads.map(l=>'<div class="row"><div><b>'+esc(l.name)+'</b><br><small>'+esc(l.email)+'</small><details><summary class="muted">'+l.intent+' · ₹'+l.budget+' · '+l.days+' days</summary>'+esc(l.message)+'</details></div>'+(l.slot?'<b>'+date(l.slot)+'</b>':'')+'<span class="pill">'+l.stage+'</span></div>').join('')||'No inquiries yet. Try a sample lead.'
+ el('mail').innerHTML=d.mail.sort((a,b)=>a.lead===b.lead?a.id-b.id:b.id-a.id).map(m=>{
+ const preview=m.status==='preview'
+ return '<div class="row"><div><b>'+esc(m.name)+' · '+m.kind+'</b><br><small>'+m.status+(m.status==='pending'?' · '+date(m.due*1000):'')+'</small>'+(preview?'<div>'+esc(m.body.split('\n')[0])+'</div>':'')+'</div>'+(preview?'<a href="/meet/'+encodeURIComponent(m.body.split('/').pop())+'">Open invite ↗</a>':'')+'</div>'
+ }).join('')||'Invitations and reminders will appear here.'
+}
+async function meet(body){
+ const path='/api'+location.pathname
+ el('notice').textContent=''
+ if(body)try{await api(path,body)}catch(e){show(e)}
+ const r=await api(path)
+ el('booking').innerHTML='<article>'+(r.slot?'<h1>Appointment confirmed</h1><p>'+date(r.slot)+' · 30 minutes</p>':r.stage==='Suppressed'?'<h1>Unsubscribed</h1>':'<h1>Choose a consultation</h1><p>30 minutes · India Standard Time</p>'+ (r.available.map(s=>'<button data-slot="'+s+'">'+date(s)+'</button>').join('')||'No times available. Please check back later.')+'<hr><button id="stop">Unsubscribe</button>')+'</article>'
+}
+el('booking').onclick=e=>{
+ if(e.target.matches('button'))meet(e.target.id==='stop'?{unsubscribe:true}:{slot:e.target.dataset.slot}).catch(show)
+}
+if(location.pathname==='/'){
+ el('desk').hidden=false;refresh().catch(show);setInterval(()=>refresh().catch(show),1200)
+}else{el('booking').hidden=false;meet().catch(show)}
+</script></html>

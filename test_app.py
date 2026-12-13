@@ -3,7 +3,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-import app
+import pipeline as app
 
 sample = dict(name="Test", message="Can we book a demo?", email="one@example.test",
               budget=10000, days=30, consent=True)
@@ -107,7 +107,7 @@ class Flow(unittest.TestCase):
 
     def test_retries(self):
         add()
-        with patch("app.deliver", side_effect=TimeoutError):
+        with patch("pipeline.deliver", side_effect=TimeoutError):
             tick()
             self.assertFalse(tick(59))
             tick(60)

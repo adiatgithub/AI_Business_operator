@@ -1,0 +1,43 @@
+*{box-sizing:border-box}
+body{font:15px/1.5 "Segoe UI",sans-serif;color:#1c2439;background:#f6f7fb}
+h1,h2,h3,p{margin:0}h1{font-size:32px;letter-spacing:-1px}h2{font-size:19px}p{margin:10px 0;color:#5c6880}
+button,input,textarea,select,a{font:inherit;border-radius:9px}
+button,a.action{background:#6045d7;color:white;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;gap:8px;font-weight:600;border:0;cursor:pointer;padding:11px 17px;white-space:nowrap}
+button:hover,a:hover{filter:brightness(.93)}button:disabled{opacity:.65}
+button svg,td svg,.search svg,.action svg{width:18px;height:18px}
+.shell{display:grid;grid-template-columns:222px minmax(0,1fr);min-height:100vh}
+aside{background:#171a32;color:#fff;padding:27px 17px;display:flex;flex-direction:column}
+.brand,footer,.bar,.message,article,.search{display:flex;align-items:center;gap:12px}
+.brand{font-size:26px;font-weight:700;letter-spacing:-1px;margin-left:10px}
+.brand svg{color:#a391ff}
+aside small{color:#999fbf;margin:52px 12px 15px;font-size:11px;letter-spacing:1.7px}
+nav button{background:none;color:#c7c9dc;width:100%;justify-content:flex-start;margin-bottom:6px;gap:13px}
+nav button.selected,nav button:hover{background:#36305d;color:#fff}
+footer{margin-top:auto;border-top:1px solid #343650;padding:22px 8px 0}
+.avatar,.tile{display:grid;place-items:center;background:#eeeaff;color:#5e46ce;width:37px;height:37px;border-radius:50%;font-size:14px}
+.bar,.message{justify-content:space-between}
+.top{background:white;border-bottom:1px solid #e5e7ed;padding:20px 4%;font-size:14px;color:#647087}
+section{width:92%;margin:36px auto;max-width:1350px}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:26px 0}
+article,.panel,dialog{background:#fff;border-radius:15px;border:1px solid #e4e7ef;box-shadow:0 2px 4px #20233704}
+article{padding:22px;color:#657089;font-weight:500;font-size:14px;gap:16px}
+.tile{width:45px;height:45px;border-radius:13px}.t1,.Qualified,.preview{background:#dcf8ee;color:#087151}.t2,.Review,.pending{background:#fff2d7;color:#925307}.t3,.Booked{background:#e4efff;color:#245fc2}
+strong{display:block;color:#1b2034;font-size:29px;line-height:1.3}
+.pill{display:inline-block;background:#efeff7;color:#51587c;border-radius:20px;padding:4px 11px;font-size:13px;font-weight:600}
+.pill.Qualified,.pill.preview,.notice{background:#dcf8ee;color:#087151}.pill.Booked{background:#e4efff;color:#245fc2}.pill.Review,.pill.pending{background:#fff2d7;color:#925307}.failed,[role=alert]{color:#b12940}
+.notice{padding:8px 14px;border-radius:8px}
+.filters,.message{padding:20px 24px;flex-wrap:wrap}.message{border-bottom:1px solid #eee;overflow-wrap:anywhere}
+.filters h2{margin-right:auto}.search{position:relative}.search svg{position:absolute;left:12px;color:#79839b}.search input{padding-left:38px}
+input,textarea,select{background:white;color:inherit;border:1px solid #dce0eb;padding:10px 12px;min-width:0}
+label{display:block;font-weight:600;margin:14px 0;font-size:14px}
+label input:not([type=checkbox]),textarea{display:block;width:100%;margin-top:5px;font-weight:400}
+.pair,.slots{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.empty{text-align:center;padding:78px 16px}.empty svg{color:#765dde}.empty h2{margin:10px auto}.empty p{margin-bottom:22px}
+.light{background:#eeeaff;color:#563aca}.plain{padding:4px;color:inherit;background:none}
+.hint{font-size:13px;margin:16px 0}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap}
+th,td{padding:15px 20px;border-top:1px solid #e8eaf2}th{background:#f8f9fc;color:#58657d;font-size:13px}tbody tr{cursor:pointer}tbody tr:hover{background:#fafaff}
+.contact{text-align:left;gap:12px}.contact small{display:block;color:#657089;font-weight:400}
+dialog{width:min(510px,94vw);padding:25px;color:inherit;overflow-wrap:anywhere}dialog::backdrop{background:#13162f70}dialog .bar,dialog h3{margin-bottom:16px}dialog h3{margin-top:22px}dialog .message{padding:14px 0}form button[type=submit]{width:100%}
+.booking{max-width:720px;padding:20px;margin:5vh auto}.booking .panel{padding:32px;margin-top:20px}.slots{margin:25px auto;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+@media(max-width:1000px){.metrics{grid-template-columns:1fr 1fr}.shell{grid-template-columns:1fr;display:block}aside{padding:12px}aside small,footer,.top>span:first-child{display:none}nav{display:flex;overflow:auto}nav button{width:auto;margin:6px 0 0}.top{justify-content:flex-end;padding:8px 4%}section{margin:18px auto}}
+@media(max-width:600px){article{padding:12px;gap:8px}.metrics{gap:8px;margin:16px 0}.tile{width:31px;height:31px}.tile svg{width:18px}h1{font-size:23px}nav button{font-size:13px;padding:9px;gap:5px}.filters{padding:14px}.search,.search input{width:100%}.empty{padding:44px 12px}button{padding:10px}.booking .panel{padding:18px}}

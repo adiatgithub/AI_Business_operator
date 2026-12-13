@@ -5,3 +5,5 @@ __pycache__/
 .env*
 recordings/
 *.log
+node_modules/
+frontend/dist/

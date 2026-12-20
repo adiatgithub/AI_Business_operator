@@ -15,7 +15,7 @@ url = "http://127.0.0.1:18787"
 with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, CRM_DB=str(Path(tmp)/"demo.db"), PORT="18787",
                DELIVERY="preview", REMINDER_SECONDS="5", BOOKING_URL=url,
-               MIN_BUDGET="10000", MAX_DAYS="30", RELAY_PASSWORD="")
+               MIN_BUDGET="10000", MAX_DAYS="30", RELAY_PASSWORD="", RELAY_DATABASE_URL="")
     server = subprocess.Popen([sys.executable, "app.py"], env=env)
     try:
         for _ in range(60):

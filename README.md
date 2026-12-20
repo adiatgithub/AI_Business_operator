@@ -1,6 +1,6 @@
 # Relay | Business AI operator
 
-Relay takes an English inquiry from a form or JSON client, decides whether it is a sales opportunity, follows up and reserves a consultation in a built-in SQLite CRM. Designed for one operator selling a service in India. [Watch the recorded Chrome run](demo.mp4).
+Relay classifies English sales inquiries, schedules follow-ups and books consultations in a built-in CRM. It supports a single SQLite workspace or multiple PostgreSQL workspaces under one operator login. [Watch the recorded Chrome run](demo.mp4).
 
 ## Run locally
 
@@ -24,13 +24,19 @@ For optional HTTP Basic authentication set RELAY_PASSWORD in the server environm
 
 For a short demonstration in PowerShell, set `$env:REMINDER_SECONDS='5'` before starting. Wait for the reminder before booking to see both messages. The default is 86400 seconds. A restart resumes due work from the database.
 
+## PostgreSQL workspaces
+
+Set `RELAY_DATABASE_URL` to a dedicated PostgreSQL database connection URL in the server environment. Run `.\.venv\Scripts\python.exe -m alembic upgrade head` before starting the server. To import an existing SQLite CRM, stop the old server, back up the source file and run `.\.venv\Scripts\python.exe import_sqlite.py` once against the empty PostgreSQL database. The importer verifies each field and leaves SQLite intact.
+
+The operator can switch businesses in the dashboard. Each workspace has independent leads, emails and appointment slots. Everyone sharing the login can access all its workspaces.
+
 ## Architecture
 
 ```mermaid
 flowchart TD
   A[Form or local client] -->|POST /api/leads| B[Validate and deduplicate]
   B --> C[Naive Bayes intent + consent and fit rules]
-  C -->|Review, Nurture, Suppressed| D[(SQLite CRM)]
+  C -->|Review, Nurture, Suppressed| D[(SQLite or PostgreSQL)]
   C -->|Qualified| E[Save lead and queue two messages atomically]
   E --> D
   D --> F[Worker polls every second]
@@ -66,6 +72,8 @@ Invoke-RestMethod "$base/api/crm" | ConvertTo-Json -Depth 5
 
 | Method and path | Contract |
 |---|---|
+| GET /api/workspaces | Lists the operator's workspaces. Pass `?workspace=ID` to the leads and CRM endpoints to select a workspace. |
+| POST /api/workspaces | Creates a PostgreSQL workspace from a JSON object with a name field. |
 | POST /api/leads | Required fields above. Integer INR and days. Returns id, stage and duplicate. |
 | GET /api/crm | Operator-only local view of leads and outbox, including private links. |
 | GET /api/meet/{token} | Returns stage, booked slot and available ISO timestamps. Token comes from /meet/{token} in the invitation. |
@@ -81,7 +89,7 @@ This is a loopback-only prototype with optional operator authentication disabled
 
 ## Evidence
 
-- `.\.venv\Scripts\python.exe -m unittest -v` passed 13/13 tests, including concurrent slot requests (one success, one conflict), consent withdrawal, validation, scheduling, retry exhaustion and idempotency.
+- `.\.venv\Scripts\python.exe -m unittest -v` runs 13 core tests. Set `RELAY_TEST_URL` to a dedicated PostgreSQL test database for two additional workspace and concurrency tests. All 15 passed locally.
 - `python evaluate.py` scored 19/24 correct (79.2%) with five uncertain and zero wrong assignments on synthetic development examples. Seven of eight sales examples were recognized. The initial model scored 13/24. Smoothing was tuned on these examples. This is not an independent estimate of real accuracy.
 - The silent recording uses a fresh database, five-second reminder and two synthetic leads. One sales lead receives two preview messages and books. One support lead goes to review. No external sends or real conversion outcomes were measured.
 - Reproduce the recording on Windows with Chrome installed using `python -m pip install --target .demo-tools playwright imageio-ffmpeg` and `.\.venv\Scripts\python.exe record_demo.py`. This replaces demo.mp4.

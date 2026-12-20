@@ -1,7 +1,7 @@
 """Relay HTTP boundary. Run with python app.py after building the frontend."""
 import os
 import secrets
-import sqlite3
+from sqlalchemy.exc import SQLAlchemyError
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -26,6 +26,7 @@ def operator(credentials: HTTPBasicCredentials | None = Depends(basic)):
     if password and (not credentials or credentials.username != "operator" or
                      not secrets.compare_digest(credentials.password.encode(), password.encode())):
         raise HTTPException(401, "Operator login required", headers={"WWW-Authenticate": "Basic"})
+    return "operator"
 
 
 @asynccontextmanager
@@ -69,7 +70,7 @@ async def invalid(request, exc):
     return JSONResponse({"error": "Invalid request fields"}, 400)
 
 
-@app.exception_handler(sqlite3.Error)
+@app.exception_handler(SQLAlchemyError)
 async def unavailable(request, exc):
     return JSONResponse({"error": "Database unavailable. Retry later."}, 503)
 
@@ -90,14 +91,29 @@ class Reservation(BaseModel):
     unsubscribe: bool = False
 
 
-@app.get("/api/crm", dependencies=[Depends(operator)])
-def dashboard():
-    return crm.run("GET", "/api/crm")
+class Workspace(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    name: str
 
 
-@app.post("/api/leads", dependencies=[Depends(operator)])
-def intake(lead: Lead):
-    return crm.run("POST", "/api/leads", lead.model_dump())
+@app.get("/api/workspaces")
+def workspaces(owner: str = Depends(operator)):
+    return crm.run("GET", "/api/workspaces", owner=owner)
+
+
+@app.post("/api/workspaces")
+def create_workspace(workspace: Workspace, owner: str = Depends(operator)):
+    return crm.run("POST", "/api/workspaces", workspace.model_dump(), owner=owner)
+
+
+@app.get("/api/crm")
+def dashboard(workspace: int | None = None, owner: str = Depends(operator)):
+    return crm.run("GET", "/api/crm", workspace=workspace, owner=owner)
+
+
+@app.post("/api/leads")
+def intake(lead: Lead, workspace: int | None = None, owner: str = Depends(operator)):
+    return crm.run("POST", "/api/leads", lead.model_dump(), workspace=workspace, owner=owner)
 
 
 @app.get("/api/meet/{token}")

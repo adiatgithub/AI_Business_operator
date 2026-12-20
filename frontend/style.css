@@ -41,3 +41,6 @@ dialog{width:min(510px,94vw);padding:25px;color:inherit;overflow-wrap:anywhere}d
 .booking{max-width:720px;padding:20px;margin:5vh auto}.booking .panel{padding:32px;margin-top:20px}.slots{margin:25px auto;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
 @media(max-width:1000px){.metrics{grid-template-columns:1fr 1fr}.shell{grid-template-columns:1fr;display:block}aside{padding:12px}aside small,footer,.top>span:first-child{display:none}nav{display:flex;overflow:auto}nav button{width:auto;margin:6px 0 0}.top{justify-content:flex-end;padding:8px 4%}section{margin:18px auto}}
 @media(max-width:600px){article{padding:12px;gap:8px}.metrics{gap:8px;margin:16px 0}.tile{width:31px;height:31px}.tile svg{width:18px}h1{font-size:23px}nav button{font-size:13px;padding:9px;gap:5px}.filters{padding:14px}.search,.search input{width:100%}.empty{padding:44px 12px}button{padding:10px}.booking .panel{padding:18px}}
+.spaces{display:flex;gap:6px;margin:10px 0 18px}
+.spaces select{flex:1;background:#292c47;color:white;border-color:#505471;text-overflow:ellipsis}
+.spaces button{padding:9px}

@@ -4,19 +4,17 @@ import os
 import re
 import secrets
 import smtplib
-import sqlite3
 import ssl
-
 import time
-from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 
+import sqlalchemy as sa
 
-
+import storage
 from intent import classify
 
-DB = os.getenv("CRM_DB", "operator.db")
+DB = os.getenv("RELAY_DATABASE_URL") or os.getenv("CRM_DB", "operator.db")
 PORT = int(os.getenv("PORT", "8787"))
 BASE = os.getenv("BOOKING_URL", f"http://127.0.0.1:{PORT}").rstrip("/")
 MIN = int(os.getenv("MIN_BUDGET", "10000"))
@@ -27,17 +25,7 @@ LIVE = os.getenv("DELIVERY") == "smtp"
 
 
 def setup():
-    with closing(sqlite3.connect(DB)) as db:
-        db.executescript("""
-        CREATE TABLE IF NOT EXISTS leads(
-          id INTEGER PRIMARY KEY, name TEXT, email TEXT UNIQUE, message TEXT,
-          budget INTEGER, days INTEGER, consent INTEGER, intent TEXT, stage TEXT,
-          token TEXT UNIQUE, created INTEGER, slot TEXT UNIQUE);
-        CREATE TABLE IF NOT EXISTS mail(
-          id INTEGER PRIMARY KEY, lead INTEGER, kind TEXT, due INTEGER,
-          status TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0,
-          body TEXT, channel TEXT, UNIQUE(lead, kind));
-        """)
+    storage.initialize(DB)
 
 
 class Problem(Exception):
@@ -53,7 +41,7 @@ def slots():
             for h in (10, 14, 16)][:12]
 
 
-def intake(db, data, now):
+def intake(db, leads, mail, scope, workspace, data, now):
     for field, limit in (("name", 80), ("email", 254), ("message", 2000)):
         value = data.get(field)
         if not isinstance(value, str) or not 0 < len(value.strip()) <= limit or not value.isprintable():
@@ -76,25 +64,35 @@ def intake(db, data, now):
         stage = "Nurture"
     else:
         stage = "Qualified"
-    old = db.execute("SELECT id,stage FROM leads WHERE email=?", (email,)).fetchone()
+    old = db.execute(sa.select(leads.c.id, leads.c.stage).where(
+        scope, leads.c.email == email).with_for_update()).mappings().first()
     if old:
         if stage == "Suppressed":
-            suppress(db, old["id"])
+            suppress(db, leads, mail, old["id"])
             return dict(id=old["id"], stage="Booked" if old["stage"] == "Booked" else stage, duplicate=True)
         return dict(old, duplicate=True)
-    lead = db.execute("INSERT INTO leads VALUES(NULL,?,?,?,?,?,?,?,?,?,?,NULL)",
-                      (name, email, message, data["budget"], data["days"], data["consent"],
-                       intent, stage, secrets.token_urlsafe(24), now)).lastrowid
+    values = dict(name=name, email=email, message=message, budget=data["budget"], days=data["days"],
+                  consent=int(data["consent"]), intent=intent, stage=stage,
+                  token=secrets.token_urlsafe(24), created=now)
+    if workspace:
+        values["workspace_id"] = workspace
+    lead = db.execute(leads.insert().values(**values)).inserted_primary_key[0]
     if stage == "Qualified":
         for kind, due in (("Invitation", now), ("Reminder", now + DELAY)):
-            db.execute("INSERT INTO mail(lead,kind,due,channel) VALUES(?,?,?,?)",
-                       (lead, kind, due, "smtp" if LIVE else "preview"))
+            db.execute(mail.insert().values(lead=lead, kind=kind, due=due,
+                                            channel="smtp" if LIVE else "preview"))
     return dict(id=lead, stage=stage, duplicate=False)
 
 
-def suppress(db, lead):
-    db.execute("UPDATE leads SET consent=0,stage=CASE WHEN slot IS NULL THEN 'Suppressed' ELSE stage END WHERE id=?", (lead,))
-    db.execute("UPDATE mail SET status='cancelled' WHERE lead=? AND status='pending'", (lead,))
+def cancel(db, mail, lead):
+    db.execute(mail.update().where(mail.c.lead == lead, mail.c.status == "pending")
+               .values(status="cancelled"))
+
+
+def suppress(db, leads, mail, lead):
+    db.execute(leads.update().where(leads.c.id == lead).values(
+        consent=0, stage=sa.case((leads.c.slot.is_(None), "Suppressed"), else_=leads.c.stage)))
+    cancel(db, mail, lead)
 
 
 def deliver(row, body):
@@ -112,12 +110,17 @@ def deliver(row, body):
     return "sent"
 
 
-def tick(db, now):
-    row = db.execute("""SELECT m.*,l.name,l.email,l.token FROM mail m JOIN leads l ON l.id=m.lead
-        WHERE m.status='pending' AND m.due<=? AND l.stage='Qualified'
-        AND (m.kind='Invitation' OR EXISTS(
-            SELECT 1 FROM mail i WHERE i.lead=m.lead AND i.kind='Invitation'
-            AND i.status IN ('sent','preview'))) ORDER BY m.due,m.id LIMIT 1""", (now,)).fetchone()
+def tick(db, leads, mail, now):
+    invitation = mail.alias()
+    delivered = sa.exists().where(invitation.c.lead == mail.c.lead,
+                                  invitation.c.kind == "Invitation",
+                                  invitation.c.status.in_(["sent", "preview"]))
+    stmt = (sa.select(mail, leads.c.name, leads.c.email, leads.c.token)
+            .join(leads, leads.c.id == mail.c.lead)
+            .where(mail.c.status == "pending", mail.c.due <= now, leads.c.stage == "Qualified",
+                   sa.or_(mail.c.kind == "Invitation", delivered))
+            .order_by(mail.c.due, mail.c.id).limit(1).with_for_update(skip_locked=True))
+    row = db.execute(stmt).mappings().first()
     if not row:
         return {}
     intro = "Thanks for your inquiry." if row["kind"] == "Invitation" else "Still interested in a consultation?"
@@ -126,55 +129,91 @@ def tick(db, now):
         status = deliver(row, body)
     except (OSError, smtplib.SMTPException, ValueError, KeyError):
         status = "failed" if row["attempts"] >= 2 else "pending"
-    db.execute("UPDATE mail SET status=?, attempts=attempts+1, body=?, due=? WHERE id=?",
-               (status, body, now + 60 * 2**row["attempts"], row["id"]))
+    db.execute(mail.update().where(mail.c.id == row["id"]).values(
+        status=status, attempts=row["attempts"] + 1, body=body, due=now + 60 * 2**row["attempts"]))
     if row["kind"] == "Invitation":
         if status == "failed":
-            db.execute("UPDATE mail SET status='cancelled' WHERE lead=? AND kind='Reminder'", (row["lead"],))
+            cancel(db, mail, row["lead"])
         elif status != "pending":
-            db.execute("UPDATE mail SET due=? WHERE lead=? AND kind='Reminder'", (now + DELAY, row["lead"]))
+            db.execute(mail.update().where(mail.c.lead == row["lead"], mail.c.kind == "Reminder")
+                       .values(due=now + DELAY))
     return dict(status=status)
 
 
-def route(db, method, path, data, now):
-    if path == "/tick":
-        return tick(db, now)
-    if method == "POST" and path == "/api/leads":
-        return intake(db, data, now)
-    if method == "GET" and path == "/api/crm":
-        return dict(leads=[dict(r) for r in db.execute("SELECT id,name,email,intent,stage,budget,days,slot,message FROM leads ORDER BY id DESC")],
-                    mail=[dict(r) for r in db.execute("""SELECT m.*,l.name FROM mail m JOIN leads l ON l.id=m.lead ORDER BY m.id DESC""")],
-                    live=LIVE, delay=DELAY)
-    if re.fullmatch(r"/api/meet/[\w-]+", path):
-        row = db.execute("SELECT * FROM leads WHERE token=?", (path.split("/")[-1],)).fetchone()
-        if not row:
-            raise Problem(404, "Invalid invitation")
-        if method == "GET":
-            taken = {r[0] for r in db.execute("SELECT slot FROM leads WHERE slot IS NOT NULL")}
-            return dict(stage=row["stage"], slot=row["slot"], available=[s for s in slots() if s not in taken] if row["stage"] == "Qualified" else [])
-        if data.get("unsubscribe") is True:
-            suppress(db, row["id"])
-            return dict(ok=True)
-        elif row["slot"] and row["slot"] == data.get("slot"):
-            return dict(slot=row["slot"])
-        elif row["stage"] != "Qualified" or data.get("slot") not in slots():
-            raise Problem(409, "Invitation inactive or time unavailable")
-        else:
-            try:
-                db.execute("UPDATE leads SET slot=?,stage='Booked' WHERE id=?", (data["slot"], row["id"]))
-            except sqlite3.IntegrityError:
-                raise Problem(409, "Time just taken. Select another slot.")
-        db.execute("UPDATE mail SET status='cancelled' WHERE lead=? AND status='pending'", (row["id"],))
+def booking(db, leads, mail, method, token, data):
+    stmt = sa.select(leads).where(leads.c.token == token)
+    row = db.execute(stmt if method == "GET" else stmt.with_for_update()).mappings().first()
+    if not row:
+        raise Problem(404, "Invalid invitation")
+    if method == "GET":
+        scope = leads.c.workspace_id == row["workspace_id"] if "workspace_id" in row else sa.true()
+        taken = set(db.scalars(sa.select(leads.c.slot).where(scope, leads.c.slot.is_not(None))))
+        return dict(stage=row["stage"], slot=row["slot"],
+                    available=[s for s in slots() if s not in taken] if row["stage"] == "Qualified" else [])
+    if data.get("unsubscribe") is True:
+        suppress(db, leads, mail, row["id"])
         return dict(ok=True)
-    raise Problem(404, "Unknown route")
+    if row["slot"] and row["slot"] == data.get("slot"):
+        return dict(slot=row["slot"])
+    if row["stage"] != "Qualified" or data.get("slot") not in slots():
+        raise Problem(409, "Invitation inactive or time unavailable")
+    try:
+        db.execute(leads.update().where(leads.c.id == row["id"]).values(slot=data["slot"], stage="Booked"))
+    except sa.exc.IntegrityError:
+        raise Problem(409, "Time just taken. Select another slot.")
+    cancel(db, mail, row["id"])
+    return dict(ok=True)
 
 
-def run(method, path, data=None, now=None):
-    with closing(sqlite3.connect(DB, timeout=15)) as db, db:
-        db.row_factory = sqlite3.Row
-        if method != "GET":
-            db.execute("BEGIN IMMEDIATE")
-        return route(db, method, path, data or {}, int(time.time()) if now is None else now)
+def run(method, path, data=None, now=None, *, workspace=None, owner="operator"):
+    now = int(time.time()) if now is None else now
+    data = data or {}
+    with storage.transaction(DB, method != "GET") as (db, leads, mail):
+        if method == "WORK" and path == "/tick":
+            return tick(db, leads, mail, now)
+        if re.fullmatch(r"/api/meet/[a-zA-Z0-9_-]+", path):
+            return booking(db, leads, mail, method, path.split("/")[-1], data)
+        shared = "workspace_id" in leads.c
+        ws = storage.workspaces
+        if path == "/api/workspaces" and method == "POST":
+            if not shared:
+                raise Problem(409, "Workspace creation requires PostgreSQL")
+            name = data["name"].strip()
+            if not name or len(name) > 80 or not name.isprintable():
+                raise Problem(400, "Enter a workspace name of up to 80 characters")
+            try:
+                key = db.execute(ws.insert().values(owner=owner, name=name)).inserted_primary_key[0]
+            except sa.exc.IntegrityError:
+                raise Problem(409, "Workspace already exists")
+            return dict(id=key, name=name)
+        if path == "/api/workspaces" and method == "GET":
+            choices = [dict(r) for r in db.execute(sa.select(ws.c.id, ws.c.name)
+                       .where(ws.c.owner == owner).order_by(ws.c.id)).mappings()] if shared else [
+                           dict(id=0, name="Local CRM")]
+            return dict(workspaces=choices, shared=shared)
+        scope = sa.true()
+        if shared:
+            authorized = sa.select(ws.c.id).where(ws.c.owner == owner).order_by(ws.c.id).limit(1)
+            if workspace is not None:
+                authorized = authorized.where(ws.c.id == workspace)
+            if method == "POST":
+                authorized = authorized.with_for_update()
+            workspace = db.scalar(authorized)
+            if workspace is None:
+                raise Problem(404, "Workspace unavailable")
+            scope = leads.c.workspace_id == workspace
+        elif workspace not in (None, 0):
+            raise Problem(404, "Workspace unavailable")
+        if method == "POST" and path == "/api/leads":
+            return intake(db, leads, mail, scope, workspace, data, now)
+        if method == "GET" and path == "/api/crm":
+            contacts = sa.select(*(leads.c[k] for k in (
+                "id", "name", "email", "intent", "stage", "budget", "days", "slot", "message"
+            ))).where(scope).order_by(leads.c.id.desc())
+            messages = sa.select(mail, leads.c.name).join(leads).where(scope).order_by(mail.c.id.desc())
+            return dict(leads=[dict(r) for r in db.execute(contacts).mappings()],
+                        mail=[dict(r) for r in db.execute(messages).mappings()], live=LIVE, delay=DELAY)
+        raise Problem(404, "Unknown route")
 
 
 def worker(stop):

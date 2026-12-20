@@ -24,7 +24,7 @@ function Modal({close, title, children}){
   return <dialog onCancel={close}><div className="bar"><h2>{title}</h2><button className="plain" aria-label="Close" onClick={close}><X/></button></div>{children}</dialog>
 }
 
-function LeadForm({close, saved, live}){
+function LeadForm({close, saved, live, workspace}){
   const [busy,setBusy]=useState(false), [error,setError]=useState('')
   function sample(e){
     const fields=e.target.closest('form').elements
@@ -37,7 +37,7 @@ function LeadForm({close, saved, live}){
     const d=Object.fromEntries(new FormData(e.target))
     setBusy(true)
     try{
-      const result=await api('/leads',{...d,consent:!!d.consent,budget:Number(d.budget),days:Number(d.days),message:d.message.replace(/\s+/g,' ')})
+      const result=await api('/leads?workspace='+workspace,{...d,consent:!!d.consent,budget:Number(d.budget),days:Number(d.days),message:d.message.replace(/\s+/g,' ')})
       saved(result)
     }catch(err){setError(err.message);setBusy(false)}
   }
@@ -64,13 +64,59 @@ function Messages({items}){
   </div>) : <p className="empty">No follow-ups scheduled.</p>
 }
 
-function Dashboard(){
+function WorkspaceApp(){
+  const [spaces,setSpaces]=useState([]),[current,setCurrent]=useState(null)
+  const [error,setError]=useState(''),[adding,setAdding]=useState(false)
+  const [shared,setShared]=useState(false),[busy,setBusy]=useState(false)
+  function choose(id){
+    sessionStorage.setItem('relay-workspace',String(id))
+    setCurrent(id)
+  }
+  useEffect(()=>{
+    api('/workspaces').then(({workspaces,shared})=>{
+      setSpaces(workspaces)
+      setShared(shared)
+      const saved=Number(sessionStorage.getItem('relay-workspace'))
+      choose(workspaces.find(w=>w.id===saved)?.id ?? workspaces[0].id)
+    }).catch(e=>setError(e.message))
+  },[])
+  async function create(e){
+    e.preventDefault()
+    setBusy(true)
+    try{
+      const item=await api('/workspaces',{name:e.target.elements.business.value.trim()})
+      setSpaces([...spaces,item])
+      choose(item.id)
+      setAdding(false)
+    }catch(err){setError(err.message)}finally{setBusy(false)}
+  }
+  if(current===null)return <main className="booking">{error || 'Opening Relay…'}</main>
+  const selector=shared?<div className="spaces">
+    <select aria-label="Business workspace" value={current} onChange={e=>choose(Number(e.target.value))}>
+      {spaces.map(w=><option value={w.id} key={w.id}>{w.name}</option>)}
+    </select>
+    <button aria-label="Add workspace" title="Add workspace" onClick={()=>{setError('');setAdding(true)}}><Plus/></button>
+  </div>:null
+  return <>
+    <Dashboard key={current} workspace={current} selector={selector}/>
+    {adding && <Modal title="New workspace" close={()=>setAdding(false)}>
+      <form onSubmit={create}>
+        <p>This business will have separate leads, messages and appointment times. Your operator login can access all its workspaces.</p>
+        <label>Business name<input name="business" required maxLength={80} autoFocus/></label>
+        {error && <p role="alert">{error}</p>}
+        <button type="submit" disabled={busy}>Create workspace</button>
+      </form>
+    </Modal>}
+  </>
+}
+
+function Dashboard({workspace,selector}){
   const [data,setData]=useState({leads:[],mail:[]}), [error,setError]=useState('')
   const [page,setPage]=useState(0), [stage,setStage]=useState('All stages'), [query,setQuery]=useState('')
   const [modal,setModal]=useState(null), [notice,setNotice]=useState('')
   const {leads,mail,live}=data
   async function refresh(){
-    try{setData(await api('/crm'));setError('')}catch(e){setError(e.message)}
+    try{setData(await api('/crm?workspace='+workspace));setError('')}catch(e){setError(e.message)}
   }
   useEffect(()=>{refresh();const id=setInterval(refresh,2000);return ()=>clearInterval(id)},[])
   function go(i){setPage(i);setStage('All stages');setQuery('');setNotice('')}
@@ -79,7 +125,7 @@ function Dashboard(){
   const booked=leads.filter(l=>l.slot).sort((a,b)=>a.slot.localeCompare(b.slot))
   const metrics=[['Total leads',leads.length,Users],['Qualified',leads.filter(l=>l.stage==='Qualified').length,Sparkles],['In review',leads.filter(l=>l.stage==='Review').length,Clock3],['Booked',booked.length,CircleCheck]]
   const close=()=>setModal(null)
-  return <div className="shell"><aside><Brand/><small>WORKSPACE</small><nav>{pages.map(([name,Icon],i)=>
+  return <div className="shell"><aside><Brand/><small>WORKSPACE</small>{selector}<nav>{pages.map(([name,Icon],i)=>
     <button key={name} className={page===i?'selected':''} onClick={()=>go(i)}><Icon/>{name}</button>)}</nav>
     <footer><span className="avatar">OP</span> Operator</footer></aside>
     <main><div className="bar top"><span>Workspace &nbsp; / &nbsp; <b>{pages[page][0]}</b></span><Tag value={live?'SMTP enabled':'Preview mode'}/></div>
@@ -100,7 +146,7 @@ function Dashboard(){
     </div>
     {!live && <p className="hint">Preview mode saves messages in Follow-ups. No external email is sent.</p>}
     </section></main>
-    {modal==='new' && <LeadForm close={close} live={live} saved={r=>{close();go(0);setNotice((r.duplicate?'Already in CRM':'Saved')+' · '+r.stage);refresh()}}/>}
+    {modal==='new' && <LeadForm workspace={workspace} close={close} live={live} saved={r=>{close();go(0);setNotice((r.duplicate?'Already in CRM':'Saved')+' · '+r.stage);refresh()}}/>}
     {active && <Modal close={close} title={active.name}><Tag value={active.stage}/><p>{active.email}</p><p>{active.message}</p><b>{money(active.budget)} · {active.days} days</b>
     {active.slot && <p>{date(active.slot)}</p>}<h3>Follow-ups</h3><Messages items={mail.filter(m=>m.lead===active.id)}/></Modal>}
   </div>
@@ -126,4 +172,4 @@ function Booking(){
   </div></div>
 }
 
-createRoot(document.getElementById('root')).render(location.pathname.startsWith('/meet/')?<Booking/>:<Dashboard/>)
+createRoot(document.getElementById('root')).render(location.pathname.startsWith('/meet/')?<Booking/>:<WorkspaceApp/>)

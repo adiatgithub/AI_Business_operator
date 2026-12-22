@@ -3,6 +3,7 @@ import os
 import secrets
 from sqlalchemy.exc import SQLAlchemyError
 import threading
+from typing import Literal
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -88,7 +89,19 @@ class Lead(BaseModel):
 class Reservation(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     slot: str | None = None
+    previous: str | None = None
     unsubscribe: bool = False
+
+
+class EditLead(Lead):
+    stage: Literal["Keep", "Automatic", "Qualified", "Review", "Nurture"] = "Keep"
+    revision: str
+
+
+class MoveBooking(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    slot: str
+    previous: str
 
 
 class Workspace(BaseModel):
@@ -114,6 +127,16 @@ def dashboard(workspace: int | None = None, owner: str = Depends(operator)):
 @app.post("/api/leads")
 def intake(lead: Lead, workspace: int | None = None, owner: str = Depends(operator)):
     return crm.run("POST", "/api/leads", lead.model_dump(), workspace=workspace, owner=owner)
+
+
+@app.post("/api/leads/{lead_id}")
+def edit(lead_id: int, lead: EditLead, workspace: int | None = None, owner: str = Depends(operator)):
+    return crm.run("POST", f"/api/leads/{lead_id}", lead.model_dump(), workspace=workspace, owner=owner)
+
+
+@app.post("/api/leads/{lead_id}/reschedule")
+def reschedule(lead_id: int, action: MoveBooking, workspace: int | None = None, owner: str = Depends(operator)):
+    return crm.run("POST", f"/api/leads/{lead_id}/reschedule", action.model_dump(), workspace=workspace, owner=owner)
 
 
 @app.get("/api/meet/{token}")

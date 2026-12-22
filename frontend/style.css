@@ -44,3 +44,18 @@ dialog{width:min(510px,94vw);padding:25px;color:inherit;overflow-wrap:anywhere}d
 .spaces{display:flex;gap:6px;margin:10px 0 18px}
 .spaces select{flex:1;background:#292c47;color:white;border-color:#505471;text-overflow:ellipsis}
 .spaces button{padding:9px}
+.actions,.range{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0}
+label select{display:block;width:100%;margin-top:5px;font-weight:400}
+.analytics .range{justify-content:flex-start;margin:12px 0}
+.analytics .metrics{margin:16px 0}
+.analytics article{padding:18px 14px;min-width:0;gap:10px}
+.analytics strong{font-size:clamp(18px,1.7vw,27px);overflow-wrap:anywhere}
+.charts{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.chart{padding:24px;margin-bottom:16px}
+.chart h2{margin-bottom:18px}
+.chart tr{cursor:default}
+.chart td:first-child,.breakdown span:first-child{text-transform:capitalize}
+.breakdown{margin-top:14px;font-size:14px}
+.track{background:#eff1f6;height:8px;border-radius:8px;margin-top:6px;overflow:hidden}
+.track>div{height:100%;border-radius:8px}
+@media(max-width:720px){.charts{display:block}.chart{padding:16px}.analytics article{display:block}.analytics .tile{margin-bottom:8px}nav{flex-wrap:wrap}}

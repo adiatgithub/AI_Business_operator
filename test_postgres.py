@@ -71,6 +71,17 @@ class Workspaces(unittest.TestCase):
             self.assertEqual(client.post(link, json={"slot":slot}).status_code, 200)
         for key in (default, other):
             self.assertEqual(crm.run("GET", "/api/crm", workspace=key)["mail"][0]["status"], "cancelled")
+        lead = crm.run("GET", "/api/crm", workspace=default)["leads"][0]
+        path = f"/api/leads/{lead['id']}"
+        edit = dict(sample, name="Edited", revision=lead["revision"])
+        self.assertEqual(client.post(path+f"?workspace={other}", json=edit, auth=self.auth).status_code, 404)
+        self.assertEqual(client.post(path+f"?workspace={default}", json=edit, auth=self.auth).status_code, 200)
+        change = dict(previous=slot, slot=crm.slots()[1])
+        move = path+"/reschedule?workspace="
+        self.assertEqual(client.post(move+str(other), json=change, auth=self.auth).status_code, 404)
+        self.assertEqual(client.post(move+str(default), json=change, auth=self.auth).status_code, 200)
+        self.assertEqual(client.get(links[1]).json()["slot"], slot)
+        self.assertEqual(client.get(links[0]).json()["slot"], change["slot"])
 
     def test_same_calendar_race(self):
         for email in ("a@example.test", "b@example.test"):

@@ -88,6 +88,21 @@ class Flow(unittest.TestCase):
         self.assertFalse(tick(999999))
         self.assertEqual(crm()["mail"][0]["status"], "cancelled")
 
+    def test_reschedule_conflict_preserves_previous_slot(self):
+        add()
+        add(email="second@example.test")
+        tick()
+        tick()
+        paths = ["/api"+m["body"].split(app.BASE)[1] for m in crm()["mail"] if m["body"]]
+        first, second = app.slots()[:2]
+        for path, slot in zip(paths, [first, second]):
+            app.run("POST", path, dict(slot=slot))
+        with self.assertRaises(app.Problem) as error:
+            app.run("POST", paths[0], dict(previous=first, slot=second))
+        self.assertEqual(error.exception.code, 409)
+        self.assertEqual(app.run("GET", paths[0])["slot"], first)
+        self.assertEqual(app.run("GET", paths[1])["slot"], second)
+
     def test_race(self):
         add()
         add(email="two@example.test")

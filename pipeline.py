@@ -1,5 +1,6 @@
 """Local CRM and prospect booking API. Python 3.10+."""
 
+import hashlib
 import os
 import re
 import secrets
@@ -41,7 +42,7 @@ def slots():
             for h in (10, 14, 16)][:12]
 
 
-def intake(db, leads, mail, scope, workspace, data, now):
+def assess(data):
     for field, limit in (("name", 80), ("email", 254), ("message", 2000)):
         value = data.get(field)
         if not isinstance(value, str) or not 0 < len(value.strip()) <= limit or not value.isprintable():
@@ -64,6 +65,13 @@ def intake(db, leads, mail, scope, workspace, data, now):
         stage = "Nurture"
     else:
         stage = "Qualified"
+    return dict(name=name, email=email, message=message, budget=data["budget"], days=data["days"],
+                consent=int(stage != "Suppressed"), intent=intent, stage=stage)
+
+
+def intake(db, leads, mail, scope, workspace, data, now):
+    values = assess(data)
+    email, stage = values["email"], values["stage"]
     old = db.execute(sa.select(leads.c.id, leads.c.stage).where(
         scope, leads.c.email == email).with_for_update()).mappings().first()
     if old:
@@ -71,17 +79,66 @@ def intake(db, leads, mail, scope, workspace, data, now):
             suppress(db, leads, mail, old["id"])
             return dict(id=old["id"], stage="Booked" if old["stage"] == "Booked" else stage, duplicate=True)
         return dict(old, duplicate=True)
-    values = dict(name=name, email=email, message=message, budget=data["budget"], days=data["days"],
-                  consent=int(data["consent"]), intent=intent, stage=stage,
-                  token=secrets.token_urlsafe(24), created=now)
+    values.update(token=secrets.token_urlsafe(24), created=now)
     if workspace:
         values["workspace_id"] = workspace
     lead = db.execute(leads.insert().values(**values)).inserted_primary_key[0]
     if stage == "Qualified":
-        for kind, due in (("Invitation", now), ("Reminder", now + DELAY)):
+        queue(db, mail, lead, now)
+    return dict(id=lead, stage=stage, duplicate=False)
+
+
+def queue(db, mail, lead, now):
+    existing = dict(db.execute(sa.select(mail.c.kind, mail.c.status).where(mail.c.lead == lead)).all())
+    for kind, due in (("Invitation", now), ("Reminder", now + DELAY)):
+        if kind not in existing:
             db.execute(mail.insert().values(lead=lead, kind=kind, due=due,
                                             channel="smtp" if LIVE else "preview"))
-    return dict(id=lead, stage=stage, duplicate=False)
+        elif existing[kind] == "cancelled" and existing.get("Invitation") != "failed":
+            db.execute(mail.update().where(mail.c.lead == lead, mail.c.kind == kind)
+                       .values(status="pending", due=due))
+
+
+VISIBLE = ("id", "name", "email", "intent", "stage", "budget", "days", "slot", "message", "consent", "created")
+
+
+def revision(row):
+    return hashlib.sha256(repr(tuple(row[k] for k in VISIBLE)).encode()).hexdigest()
+
+
+def edit(db, leads, mail, row, data, now):
+    if revision(row) != data["revision"]:
+        raise Problem(409, "Lead changed. Close and reopen the editor.")
+    values = assess(data)
+    target = data["stage"]
+    address_changed = values["email"] != row["email"]
+    locked = row["stage"] == "Suppressed" or not row["consent"]
+    if locked and (address_changed or target == "Qualified"):
+        raise Problem(409, "This contact has opted out. Outreach is disabled.")
+    if row["slot"] and target != "Keep":
+        raise Problem(409, "Booked appointments must be managed from Appointments.")
+    if locked or values["stage"] == "Suppressed":
+        if target == "Qualified":
+            raise Problem(409, "Qualification requires consent and no opt-out request.")
+        values.update(consent=0, stage="Booked" if row["slot"] else "Suppressed")
+    elif target != "Automatic":
+        values["stage"] = row["stage"] if target == "Keep" else target
+    lead = row["id"]
+    if address_changed:
+        if db.scalar(sa.select(mail.c.id).where(mail.c.lead == lead, mail.c.status == "sent")):
+            raise Problem(409, "An invitation was sent. Use a separate lead for the new address.")
+        values["token"] = secrets.token_urlsafe(24)
+        # Old previews contain the previous recipient's private booking link.
+        db.execute(mail.delete().where(mail.c.lead == lead))
+    try:
+        db.execute(leads.update().where(leads.c.id == lead).values(**values))
+    except sa.exc.IntegrityError:
+        raise Problem(409, "This email is already assigned to another lead.")
+    if values["stage"] != "Qualified":
+        cancel(db, mail, lead)
+    elif row["stage"] != "Qualified" or address_changed:
+        queue(db, mail, lead, now)
+    return dict(id=lead, stage=values["stage"])
 
 
 def cancel(db, mail, lead):
@@ -140,6 +197,11 @@ def tick(db, leads, mail, now):
     return dict(status=status)
 
 
+def available(db, leads, scope):
+    taken = set(db.scalars(sa.select(leads.c.slot).where(scope, leads.c.slot.is_not(None))))
+    return [s for s in slots() if s not in taken]
+
+
 def booking(db, leads, mail, method, token, data):
     stmt = sa.select(leads).where(leads.c.token == token)
     row = db.execute(stmt if method == "GET" else stmt.with_for_update()).mappings().first()
@@ -147,15 +209,23 @@ def booking(db, leads, mail, method, token, data):
         raise Problem(404, "Invalid invitation")
     if method == "GET":
         scope = leads.c.workspace_id == row["workspace_id"] if "workspace_id" in row else sa.true()
-        taken = set(db.scalars(sa.select(leads.c.slot).where(scope, leads.c.slot.is_not(None))))
         return dict(stage=row["stage"], slot=row["slot"],
-                    available=[s for s in slots() if s not in taken] if row["stage"] == "Qualified" else [])
+                    available=available(db, leads, scope) if row["stage"] in ("Qualified", "Booked") else [])
     if data.get("unsubscribe") is True:
         suppress(db, leads, mail, row["id"])
         return dict(ok=True)
+    return reserve(db, leads, mail, row, data)
+
+
+def reserve(db, leads, mail, row, data):
     if row["slot"] and row["slot"] == data.get("slot"):
         return dict(slot=row["slot"])
-    if row["stage"] != "Qualified" or data.get("slot") not in slots():
+    if row["slot"]:
+        if row["slot"] != data.get("previous") or datetime.fromisoformat(row["slot"]) <= datetime.now(IST):
+            raise Problem(409, "Appointment changed or already started. Refresh and check the current time.")
+    elif row["stage"] != "Qualified" or data.get("previous") is not None:
+        raise Problem(409, "Invitation inactive or appointment changed")
+    if data.get("slot") not in slots():
         raise Problem(409, "Invitation inactive or time unavailable")
     try:
         db.execute(leads.update().where(leads.c.id == row["id"]).values(slot=data["slot"], stage="Booked"))
@@ -206,12 +276,20 @@ def run(method, path, data=None, now=None, *, workspace=None, owner="operator"):
             raise Problem(404, "Workspace unavailable")
         if method == "POST" and path == "/api/leads":
             return intake(db, leads, mail, scope, workspace, data, now)
+        match = re.fullmatch(r"/api/leads/(\d+)(/reschedule)?", path)
+        if method == "POST" and match:
+            row = db.execute(sa.select(leads).where(scope, leads.c.id == int(match[1]))
+                             .with_for_update()).mappings().first()
+            if not row:
+                raise Problem(404, "Lead unavailable")
+            if match[2]:
+                return reserve(db, leads, mail, row, data)
+            return edit(db, leads, mail, row, data, now)
         if method == "GET" and path == "/api/crm":
-            contacts = sa.select(*(leads.c[k] for k in (
-                "id", "name", "email", "intent", "stage", "budget", "days", "slot", "message"
-            ))).where(scope).order_by(leads.c.id.desc())
+            contacts = sa.select(*(leads.c[k] for k in VISIBLE)).where(scope).order_by(leads.c.id.desc())
             messages = sa.select(mail, leads.c.name).join(leads).where(scope).order_by(mail.c.id.desc())
-            return dict(leads=[dict(r) for r in db.execute(contacts).mappings()],
+            return dict(leads=[dict(r, revision=revision(r)) for r in db.execute(contacts).mappings()],
+                        available=available(db, leads, scope),
                         mail=[dict(r) for r in db.execute(messages).mappings()], live=LIVE, delay=DELAY)
         raise Problem(404, "Unknown route")
 

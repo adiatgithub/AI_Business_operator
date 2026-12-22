@@ -30,6 +30,16 @@ Set `RELAY_DATABASE_URL` to a dedicated PostgreSQL database connection URL in th
 
 The operator can switch businesses in the dashboard. Each workspace has independent leads, emails and appointment slots. Everyone sharing the login can access all its workspaces.
 
+## Lead management and analytics
+
+Open a lead and choose **Edit lead** to correct its contact details, inquiry, budget or timeline. The default retains the current stage while recalculating the inquiry intent. **Qualification** can reapply automatic rules, promote a lead manually, or move it to review or nurture. Promotion queues eligible follow-ups. Leaving Qualified cancels pending messages. Opt-outs remain suppressed and booked leads retain their appointment.
+
+Changing the email invalidates the old private link and replaces previous preview messages. Reconfirm consent for the new address. Addresses with sent email or an opt-out are locked. Stale edits return 409 so the operator can reopen the latest record.
+
+Use **Appointments → Reschedule** or reopen the original invitation to change a future time. The server checks the previous time and reserves the new slot in one transaction. Conflicts preserve the existing reservation. Updates are visible inside Relay without external calendar sync or a new confirmation email.
+
+**Analytics** filters by lead creation time for the current workspace. It shows current stage counts, follow-up statuses, upcoming appointments, the sum of open qualified budgets and booking rates by intent. Booking rate is the share of leads with a saved appointment, including past bookings. This is a snapshot of current records. It does not track historical stage changes or realized revenue.
+
 ## Architecture
 
 ```mermaid
@@ -75,9 +85,11 @@ Invoke-RestMethod "$base/api/crm" | ConvertTo-Json -Depth 5
 | GET /api/workspaces | Lists the operator's workspaces. Pass `?workspace=ID` to the leads and CRM endpoints to select a workspace. |
 | POST /api/workspaces | Creates a PostgreSQL workspace from a JSON object with a name field. |
 | POST /api/leads | Required fields above. Integer INR and days. Returns id, stage and duplicate. |
+| POST /api/leads/{id} | Send the six lead fields, current CRM revision and optional stage decision (Keep, Automatic, Qualified, Review or Nurture). |
+| POST /api/leads/{id}/reschedule | Provide previous and slot as ISO timestamps from the CRM. Use the same workspace query parameter as for editing. |
 | GET /api/crm | Operator-only local view of leads and outbox, including private links. |
 | GET /api/meet/{token} | Returns stage, booked slot and available ISO timestamps. Token comes from /meet/{token} in the invitation. |
-| POST /api/meet/{token} | Send `{"slot":"<exact available timestamp>"}` or `{"unsubscribe":true}`. Repeating the same booking succeeds. |
+| POST /api/meet/{token} | Send `{"slot":"<exact available timestamp>"}` or `{"unsubscribe":true}`. Include the previous timestamp in `previous` when rescheduling. Repeating the same booking succeeds. |
 
 Use application/json. Invalid requests return 400, unknown links 404, unavailable or conflicting slots 409 and database failures 503. Refetch availability after a conflict.
 
@@ -89,7 +101,7 @@ This is a loopback-only prototype with optional operator authentication disabled
 
 ## Evidence
 
-- `.\.venv\Scripts\python.exe -m unittest -v` runs 13 core tests. Set `RELAY_TEST_URL` to a dedicated PostgreSQL test database for two additional workspace and concurrency tests. All 15 passed locally.
+- `.\.venv\Scripts\python.exe -m unittest -v` runs 16 core tests. Set `RELAY_TEST_URL` to a dedicated PostgreSQL test database for two additional workspace and concurrency tests.
 - `python evaluate.py` scored 19/24 correct (79.2%) with five uncertain and zero wrong assignments on synthetic development examples. Seven of eight sales examples were recognized. The initial model scored 13/24. Smoothing was tuned on these examples. This is not an independent estimate of real accuracy.
 - The silent recording uses a fresh database, five-second reminder and two synthetic leads. One sales lead receives two preview messages and books. One support lead goes to review. No external sends or real conversion outcomes were measured.
 - Reproduce the recording on Windows with Chrome installed using `python -m pip install --target .demo-tools playwright imageio-ffmpeg` and `.\.venv\Scripts\python.exe record_demo.py`. This replaces demo.mp4.
